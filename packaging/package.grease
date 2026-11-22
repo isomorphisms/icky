@@ -75,6 +75,6 @@ ldd $scheme > $package/provenance/scheme-providers.txt
 dpkg-query -W libc6 libtinfo6 libzstd1 > $package/provenance/platform-packages.tsv
 printf '%s\n' 'PARSER -- runtime/scheme -b runtime/petite.boot -b runtime/scheme.boot --program app/icky-parser_app/icky-parser.so' > $package/provenance/entrypoint.txt
 $grease $aici/package-closure/manifest.grease $package > $package/material.tsv
-tar --sort=name --mtime=@0 --owner=0 --group=0 --numeric-owner -czf $receipt/icky-native.tar.gz -C $package .
+tar --sort=name '--mtime=@0' --owner=0 --group=0 --numeric-owner -czf $receipt/icky-native.tar.gz -C $package .
 sha256sum $receipt/icky-native.tar.gz > $receipt/package.sha256
 printf '%s\n' 'PACKAGE_COMPLETE (independent replay still required)' > $receipt/package-status.txt

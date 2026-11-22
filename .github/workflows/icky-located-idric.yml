@@ -3,6 +3,22 @@ name: ICKY located parser through pinned Idriç
 on:
   pull_request:
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      parser_revision:
+        description: Full ICKY source commit to build and replay
+        type: string
+        required: true
+    outputs:
+      package_artifact_id:
+        description: Same-run artifact containing the independently replayed native package
+        value: ${{ jobs.located-parser.outputs.package_artifact_id }}
+      package_sha256:
+        description: SHA-256 of the replayed icky-native.tar.gz
+        value: ${{ jobs.independent-evidence.outputs.package_sha256 }}
+      parser_revision:
+        description: Full ICKY source commit verified during independent replay
+        value: ${{ jobs.independent-evidence.outputs.parser_revision }}
 
 permissions:
   contents: read
@@ -10,16 +26,20 @@ permissions:
 
 env:
   ASAN_OPTIONS: detect_leaks=0
+  ICKY_SOURCE_REVISION: ${{ inputs.parser_revision || github.event.pull_request.head.sha || github.sha }}
 
 jobs:
   located-parser:
     runs-on: ubuntu-24.04
     timeout-minutes: 120
+    outputs:
+      package_artifact_id: ${{ steps.upload.outputs.artifact-id }}
     steps:
       - name: Checkout exact ICKY source
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          repository: dilapidated-shed/icky
+          ref: ${{ env.ICKY_SOURCE_REVISION }}
           persist-credentials: false
 
       - name: Checkout pinned source of canonical Idriç compiler
@@ -34,7 +54,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "${{ github.event.pull_request.head.sha || github.sha }}"
+          [[ "$ICKY_SOURCE_REVISION" =~ ^[0-9a-f]{40}$ ]]
+          test "$(git rev-parse HEAD)" = "$ICKY_SOURCE_REVISION"
           test "$(git -C .idric-host rev-parse HEAD)" = "2734ac5a86610eddfab73b1644d72b4ac85a65ee"
           git status --porcelain --untracked-files=no
 
@@ -46,26 +67,23 @@ jobs:
           path: .aici-closure
           persist-credentials: false
 
-      - name: Acquire pinned Grease implementation artifact
+      - name: Acquire pinned native D runtime for the packaging scripts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: '11419782646'
+          artifact-ids: '14083485063'
           merge-multiple: true
-          repository: dilapidated-shed/grease
-          run-id: '37476471876'
+          repository: dilapidated-shed/oils
+          run-id: '43520333267'
           github-token: ${{ github.token }}
           path: .grease-runtime
 
-      - name: Bind Grease implementation and generate its native applet adapter
+      - name: Verify the native D executable
         shell: bash
         run: |
           set -euo pipefail
-          printf '%s\n' '7e31cd05b7a9d8fb2a4a9e003a7f3fcb0159138506d17f0fb28da8cbe22aa85c  .grease-runtime/_bin/cxx-asan/ysh' | sha256sum -c -
-          chmod 755 .grease-runtime/_bin/cxx-asan/ysh
-          printf '#!%s\n' "$GITHUB_WORKSPACE/.grease-runtime/_bin/cxx-asan/ysh" > .grease-runtime/grease
-          cat packaging/grease-entrypoint.grease >> .grease-runtime/grease
-          chmod 755 .grease-runtime/grease
-          .grease-runtime/grease -c 'write -- pinned-grease-ready'
+          printf '%s\n' '5991182c9540a8bba58c12bf15965db033b6bcbb59b30f85a8c44000b697382c  .grease-runtime/ysh-d' | sha256sum -c -
+          chmod 755 .grease-runtime/ysh-d
+          .grease-runtime/ysh-d -c 'write -- pinned-grease-ready'
           printf '%s\n' "$GITHUB_WORKSPACE/.grease-runtime" >> "$GITHUB_PATH"
 
       - name: Install explicitly required Idriç bootstrap host tools
@@ -100,17 +118,18 @@ jobs:
           cat "build/qualification/located-$(git rev-parse HEAD)/status.txt"
 
       - name: Package complete parser, runtime and source material
-        shell: grease {0}
+        shell: ysh-d {0}
         run: |
           var root = ENV.GITHUB_WORKSPACE
           var revision = $(git -C $root rev-parse HEAD)
-          $root/.grease-runtime/grease $root/packaging/package.grease $root $root/.idric-host $root/.grease-runtime/grease $root/.aici-closure $root/build/qualification/located-$revision
+          $root/.grease-runtime/ysh-d $root/packaging/package.grease $root $root/.idric-host $root/.grease-runtime/ysh-d $root/.aici-closure $root/build/qualification/located-$revision
 
       - name: Retain source, toolchain, executable and test receipts
+        id: upload
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: icky-located-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_id }}
+          name: icky-located-${{ env.ICKY_SOURCE_REVISION }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: build/qualification/
           if-no-files-found: error
           retention-days: 14
@@ -119,17 +138,22 @@ jobs:
     name: Independent AICI receipt validation for located ICKY
     needs: located-parser
     runs-on: ubuntu-24.04
+    outputs:
+      package_sha256: ${{ steps.replay.outputs.package_sha256 }}
+      parser_revision: ${{ steps.replay.outputs.parser_revision }}
     steps:
       - name: Check out the same ICKY commit
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          repository: dilapidated-shed/icky
+          ref: ${{ env.ICKY_SOURCE_REVISION }}
           persist-credentials: false
 
       - name: Download original ICKY executable and test receipts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: icky-located-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_id }}
+          artifact-ids: ${{ needs.located-parser.outputs.package_artifact_id }}
+          merge-multiple: true
           path: evidence
 
       - name: Checkout pinned independent package verifier
@@ -140,26 +164,23 @@ jobs:
           path: .aici-closure
           persist-credentials: false
 
-      - name: Acquire original pinned Grease harness
+      - name: Acquire pinned native D runtime for the replay scripts
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          artifact-ids: '11419782646'
+          artifact-ids: '14083485063'
           merge-multiple: true
-          repository: dilapidated-shed/grease
-          run-id: '37476471876'
+          repository: dilapidated-shed/oils
+          run-id: '43520333267'
           github-token: ${{ github.token }}
           path: .grease-runtime
 
-      - name: Verify Grease bytes and supply canonical native adapter
+      - name: Verify the native D replay executable
         shell: bash
         run: |
           set -euo pipefail
-          printf '%s\n' '7e31cd05b7a9d8fb2a4a9e003a7f3fcb0159138506d17f0fb28da8cbe22aa85c  .grease-runtime/_bin/cxx-asan/ysh' | sha256sum -c -
-          chmod 755 .grease-runtime/_bin/cxx-asan/ysh
-          printf '#!%s\n' "$GITHUB_WORKSPACE/.grease-runtime/_bin/cxx-asan/ysh" > .grease-runtime/grease
-          cat packaging/grease-entrypoint.grease >> .grease-runtime/grease
-          chmod 755 .grease-runtime/grease
-          .grease-runtime/grease -c 'write -- pinned-grease-ready'
+          printf '%s\n' '5991182c9540a8bba58c12bf15965db033b6bcbb59b30f85a8c44000b697382c  .grease-runtime/ysh-d' | sha256sum -c -
+          chmod 755 .grease-runtime/ysh-d
+          .grease-runtime/ysh-d -c 'write -- pinned-grease-ready'
           printf '%s\n' "$GITHUB_WORKSPACE/.grease-runtime" >> "$GITHUB_PATH"
 
       - name: Bind executable receipt to exact source and pinned Idriç
@@ -167,7 +188,7 @@ jobs:
         run: |
           set -euo pipefail
           source_sha="$(git rev-parse HEAD)"
-          test "$source_sha" = '${{ github.event.pull_request.head.sha || github.sha }}'
+          test "$source_sha" = "$ICKY_SOURCE_REVISION"
           test -d "evidence/located-$source_sha"
           mv "evidence/located-$source_sha" evidence/receipt
           test "$(cat evidence/receipt/icky-source-sha.txt)" = "$source_sha"
@@ -180,18 +201,21 @@ jobs:
           test -s evidence/receipt/idric-executable.sha256
 
       - name: Independently execute complete archived package from unrelated context
-        shell: grease {0}
+        id: replay
+        shell: ysh-d {0}
         run: |
+          set -e
           var root = ENV.GITHUB_WORKSPACE
           var revision = $(git -C $root rev-parse HEAD)
           var digest = $(cat $root/evidence/receipt/package.sha256).split(' ')[0]
-          $root/.grease-runtime/grease $root/packaging/replay.grease $root $root/evidence/receipt/icky-native.tar.gz $digest $root/.aici-closure $root/.grease-runtime/grease $[ENV.RUNNER_TEMP]/icky-package-$revision
+          $root/.grease-runtime/ysh-d $root/packaging/replay.grease $root $root/evidence/receipt/icky-native.tar.gz $digest $root/.aici-closure $root/.grease-runtime/ysh-d $[ENV.RUNNER_TEMP]/icky-package-$revision
+          printf 'package_sha256=%s\nparser_revision=%s\n' $digest $revision >> $[ENV.GITHUB_OUTPUT]
 
       - name: Retain independent execution and adversarial results
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: icky-native-replay-${{ github.event.pull_request.head.sha || github.sha }}-${{ github.run_id }}
+          name: icky-native-replay-${{ env.ICKY_SOURCE_REVISION }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/icky-package-*
           if-no-files-found: error
           retention-days: 14
